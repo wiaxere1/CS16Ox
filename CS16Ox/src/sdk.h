@@ -66,6 +66,7 @@ struct PlayerInfo {
     int index{};
     bool alive{};
     bool teammate{};
+    int team{0};
     int health{100};
     int armor{0};
     Vec3 origin{};
