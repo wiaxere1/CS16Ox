@@ -51,15 +51,21 @@ namespace {
     } g_swapHook;
 
     // --- CL_CreateMove hook ---
-    // Signature: void CL_CreateMove(float frametime, usercmd_s *cmd, int active)
     using CL_CreateMoveFn = void(*)(float, sdk::UserCmd*, int);
     CL_CreateMoveFn oCL_CreateMove = nullptr;
     void* g_cmTarget = nullptr;
     JmpHook g_cmHook{};
     std::atomic<bool> g_cmInstalled{false};
 
+    // --- HUD_PlayerMove hook (fallback movement/features) ---
+    struct PlayMove { char pad[0xB8]; int flags; /* approx; real struct is large */ };
+    using HUD_PlayerMoveFn = void(*)(void* ppmove, int server);
+    HUD_PlayerMoveFn oHUD_PlayerMove = nullptr;
+    void* g_pmTarget = nullptr;
+    JmpHook g_pmHook{};
+    std::atomic<bool> g_pmInstalled{false};
+
     void HK_CL_CreateMove(float frametime, sdk::UserCmd* cmd, int active) {
-        // call original first
         g_cmHook.Remove();
         if (oCL_CreateMove) oCL_CreateMove(frametime, cmd, active);
         g_cmHook.Install(g_cmTarget, reinterpret_cast<void*>(&HK_CL_CreateMove));
@@ -68,23 +74,15 @@ namespace {
         bool sendPacket = true;
         features::OnCreateMove(cmd, sendPacket);
 
-        // sendPacket handling for silent aim: write to bSendPacket if we can find it.
-        // bSendPacket is commonly in hw.dll; many builds: hw.dll+offset varies.
-        // We try a few known patterns/locations; safe no-op if not found.
         static bool tried = false;
         static bool* bSendPacket = nullptr;
         if (!tried) {
             tried = true;
             uintptr_t hw = util::Mod(off::MOD_HW);
             if (hw) {
-                // Common Steam build candidates - FILL: adjust for your build
-                // These are guesses; the scan below is safer if added later.
-                const uintptr_t candidates[] = {
-                    hw + 0x13B3FEC, hw + 0x131C520, hw + 0x11069F0, 0
-                };
+                const uintptr_t candidates[] = { hw + 0x13B3FEC, hw + 0x131C520, hw + 0x11069F0, 0 };
                 for (uintptr_t c : candidates) {
                     if (c < 0x10000) continue;
-                    // heuristic: bSendPacket is a bool-like byte in writable memory
                     MEMORY_BASIC_INFORMATION mbi{};
                     if (VirtualQuery(reinterpret_cast<void*>(c), &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT) {
                         bSendPacket = reinterpret_cast<bool*>(c);
@@ -96,26 +94,42 @@ namespace {
         if (bSendPacket) *bSendPacket = sendPacket;
     }
 
-    void* FindCreateMove() {
+    void HK_HUD_PlayerMove(void* ppmove, int server) {
+        g_pmHook.Remove();
+        if (oHUD_PlayerMove) oHUD_PlayerMove(ppmove, server);
+        g_pmHook.Install(g_pmTarget, reinterpret_cast<void*>(&HK_HUD_PlayerMove));
+        features::OnPlayerMove(ppmove, server);
+    }
+
+    void* FindClientExport(const char* const* names) {
         HMODULE client = GetModuleHandleW(off::MOD_CLIENT);
         if (!client) return nullptr;
-        // Try common export names
-        const char* names[] = {"CL_CreateMove", "_CL_CreateMove", "CL_CreateMove@12"};
-        for (auto n : names) {
-            void* p = reinterpret_cast<void*>(GetProcAddress(client, n));
+        for (int i = 0; names[i]; ++i) {
+            void* p = reinterpret_cast<void*>(GetProcAddress(client, names[i]));
             if (p) return p;
         }
-        // Fallback: some builds export via index or different name; user may need FILL.
         return nullptr;
     }
 
     bool InstallCreateMove() {
         if (g_cmInstalled.load()) return true;
-        g_cmTarget = FindCreateMove();
+        const char* names[] = {"CL_CreateMove", "_CL_CreateMove", "CL_CreateMove@12", nullptr};
+        g_cmTarget = FindClientExport(names);
         if (!g_cmTarget) return false;
         oCL_CreateMove = reinterpret_cast<CL_CreateMoveFn>(g_cmTarget);
         if (!g_cmHook.Install(g_cmTarget, reinterpret_cast<void*>(&HK_CL_CreateMove))) return false;
         g_cmInstalled.store(true);
+        return true;
+    }
+
+    bool InstallPlayerMove() {
+        if (g_pmInstalled.load()) return true;
+        const char* names[] = {"HUD_PlayerMove", "_HUD_PlayerMove", "HUD_PlayerMove@8", nullptr};
+        g_pmTarget = FindClientExport(names);
+        if (!g_pmTarget) return false;
+        oHUD_PlayerMove = reinterpret_cast<HUD_PlayerMoveFn>(g_pmTarget);
+        if (!g_pmHook.Install(g_pmTarget, reinterpret_cast<void*>(&HK_HUD_PlayerMove))) return false;
+        g_pmInstalled.store(true);
         return true;
     }
 
@@ -125,17 +139,25 @@ namespace {
         g_cmInstalled.store(false);
     }
 
+    void RemovePlayerMove() {
+        if (!g_pmInstalled.load()) return;
+        g_pmHook.Remove();
+        g_pmInstalled.store(false);
+    }
+
     BOOL WINAPI HkSwapBuffers(HDC hdc) {
         if (!g_fontReady.load() && hdc) {
             render::Init(hdc);
             g_fontReady.store(true);
         }
 
-        // Try install CreateMove lazily (client.dll may load late)
         static int cmTry = 0;
-        if (!g_cmInstalled.load() && cmTry < 300) {
+        if ((!g_cmInstalled.load() || !g_pmInstalled.load()) && cmTry < 600) {
             cmTry++;
-            if (cmTry % 30 == 0) InstallCreateMove();
+            if (cmTry % 30 == 0) {
+                if (!g_cmInstalled.load()) InstallCreateMove();
+                if (!g_pmInstalled.load()) InstallPlayerMove();
+            }
         }
 
         GLint vp[4]{};
@@ -177,11 +199,13 @@ bool Install() {
 void Remove() {
     if (!g_installed.load()) return;
     RemoveCreateMove();
+    RemovePlayerMove();
     g_swapHook.Remove();
     render::Shutdown();
     g_installed.store(false);
 }
 
 bool CreateMoveInstalled() { return g_cmInstalled.load(); }
+bool PlayerMoveInstalled() { return g_pmInstalled.load(); }
 void* SwapBuffersTarget() { return g_swapTarget; }
 } // namespace hooks

@@ -41,38 +41,54 @@ namespace {
                !(o.x == 0.f && o.y == 0.f && o.z == 0.f);
     }
 
-    bool TryLayout(uintptr_t hw, uintptr_t list, uintptr_t stride,
-                   uintptr_t oOrigin, uintptr_t oMsg, uintptr_t oHealth, uintptr_t oTeam,
-                   int localIdxGuess) {
-        for (int li = 1; li <= 32; ++li) {
-            int idx = (localIdxGuess >= 1 && localIdxGuess <= 32) ? localIdxGuess : li;
-            uintptr_t ent = list + static_cast<uintptr_t>(idx) * stride;
+    int ScoreLayout(uintptr_t list, uintptr_t stride,
+                     uintptr_t oOrigin, uintptr_t oMsg, uintptr_t oHealth, uintptr_t oTeam,
+                     int& outLocal) {
+        int score = 0;
+        outLocal = -1;
+        for (int i = 1; i <= 32; ++i) {
+            uintptr_t ent = list + static_cast<uintptr_t>(i) * stride;
             sdk::Vec3 origin{}; int msg=0, hp=0, team=0;
             if (!util::Read(ent + oOrigin, origin)) continue;
             if (!util::Read(ent + oMsg, msg)) continue;
-            if (!util::Read(ent + oHealth, hp)) continue;
-            if (!util::Read(ent + oTeam, team)) continue;
+            util::Read(ent + oHealth, hp);
+            util::Read(ent + oTeam, team);
             if (msg <= 0) continue;
             if (!SaneOrigin(origin)) continue;
-            if (hp < 0 || hp > 255) continue;
-            if (team < 0 || team > 10) continue;
-            // Looks like a valid player entity
-            R.hw = hw; R.entList = list; R.entStride = stride;
-            R.offOrigin = oOrigin; R.offMsgNum = oMsg; R.offHealth = oHealth; R.offTeam = oTeam;
-            g_localIndex = idx;
-            snprintf(R.note, sizeof(R.note), "layout ok li=%d stride=0x%X", idx, (unsigned)stride);
-            return true;
+            score += 2; // has valid msg+origin
+            if (hp > 0 && hp <= 255) score += 2;
+            if (team >= 0 && team <= 10) score += 1;
+            // local player candidate: valid origin, hp reasonable
+            if (outLocal < 0 && hp > 0 && hp <= 100) outLocal = i;
         }
-        return false;
+        return score;
     }
 
-    void ResolveOffsets() {
-        if (R.ready) return;
+    bool TryLayout(uintptr_t hw, uintptr_t list, uintptr_t stride,
+                   uintptr_t oOrigin, uintptr_t oMsg, uintptr_t oHealth, uintptr_t oTeam,
+                   int /*localIdxGuess*/) {
+        int localCand = -1;
+        int score = ScoreLayout(list, stride, oOrigin, oMsg, oHealth, oTeam, localCand);
+        if (score < 6) return false; // need at least a couple plausible entities
+        R.hw = hw; R.entList = list; R.entStride = stride;
+        R.offOrigin = oOrigin; R.offMsgNum = oMsg; R.offHealth = oHealth; R.offTeam = oTeam;
+        if (localCand > 0) g_localIndex = localCand;
+        snprintf(R.note, sizeof(R.note), "layout score=%d li=%d s=0x%X", score, g_localIndex, (unsigned)stride);
+        return true;
+    }
+
+    void ResolveOffsets(bool force = false) {
+        static DWORD lastTry = 0;
+        DWORD now = GetTickCount();
+        if (R.ready && !force) {
+            if (g_lastPlayerCount == 0 && (now - lastTry) > 5000) { R.ready = false; } // retry
+            else return;
+        }
+        lastTry = now;
         R.hw = util::Mod(off::MOD_HW);
         R.cl = util::Mod(off::MOD_CLIENT);
         if (!R.hw) { snprintf(R.note, sizeof(R.note), "no hw.dll"); R.ready = true; return; }
 
-        // try read local index candidates
         int localGuess = 1;
         uintptr_t localIdxAddrs[] = {
             R.hw + off::HW_LOCAL_INDEX,
@@ -84,21 +100,23 @@ namespace {
         }
         g_localIndex = localGuess;
 
-        // candidate entity lists (absolute)
         uintptr_t listCandidates[] = {
             R.hw + off::HW_ENTITY_LIST,
             R.hw + 0x005DBF28, R.hw + 0x00601A60, R.hw + 0x005EC2C0, R.hw + 0x0060A1C0,
             R.hw + 0x007C75C0, R.hw + 0x0083A000, 0
         };
-        uintptr_t strides[] = { 0x4F4, 0x4F8, 0x504, 0x508, 0x520, 0x3D4, 0x324, 0 };
-        uintptr_t originOffs[] = { 0x38, 0x3C, 0x2C, 0x28, 0 };
-        uintptr_t msgOffs[]    = { 0x08, 0x04, 0x0C, 0 };
-        uintptr_t hpOffs[]     = { 0x1E0, 0x1DC, 0x1D8, 0x17C, 0x180, 0 };
-        uintptr_t teamOffs[]   = { 0x1C8, 0x1C4, 0x1CC, 0x1D0, 0x19C, 0 };
+        uintptr_t strides[]   = { 0x4F4, 0x4F8, 0x504, 0x508, 0x520, 0x3D4, 0x324, 0 };
+        uintptr_t originOffs[]= { 0x38, 0x3C, 0x2C, 0x28, 0x5C, 0 };
+        uintptr_t msgOffs[]   = { 0x08, 0x04, 0x0C, 0x10, 0 };
+        uintptr_t hpOffs[]    = { 0x1E0, 0x1DC, 0x1D8, 0x17C, 0x180, 0x160, 0 };
+        uintptr_t teamOffs[]  = { 0x1C8, 0x1C4, 0x1CC, 0x1D0, 0x19C, 0x9C, 0 };
+
+        int bestScore = -1;
+        Resolved best = R;
+        int bestLocal = localGuess;
 
         for (int li = 0; listCandidates[li]; ++li) {
             uintptr_t list = listCandidates[li];
-            // quick sanity: readable
             int probe = 0;
             if (!util::Read(list + 0x4, probe)) continue;
             for (int si = 0; strides[si]; ++si)
@@ -106,21 +124,35 @@ namespace {
             for (int mi = 0; msgOffs[mi]; ++mi)
             for (int hi = 0; hpOffs[hi]; ++hi)
             for (int ti = 0; teamOffs[ti]; ++ti) {
-                if (TryLayout(R.hw, list, strides[si], originOffs[oi], msgOffs[mi], hpOffs[hi], teamOffs[ti], localGuess)) {
-                    R.ready = true;
-                    return;
+                int candLocal = -1;
+                int sc = ScoreLayout(list, strides[si], originOffs[oi], msgOffs[mi], hpOffs[hi], teamOffs[ti], candLocal);
+                if (sc > bestScore) {
+                    bestScore = sc;
+                    best = R;
+                    best.hw = R.hw; best.cl = R.cl; best.localIndexAddr = R.localIndexAddr;
+                    best.entList = list; best.entStride = strides[si];
+                    best.offOrigin = originOffs[oi]; best.offMsgNum = msgOffs[mi];
+                    best.offHealth = hpOffs[hi]; best.offTeam = teamOffs[ti];
+                    bestLocal = (candLocal > 0) ? candLocal : localGuess;
+                    snprintf(best.note, sizeof(best.note), "best score=%d s=0x%X", sc, (unsigned)strides[si]);
                 }
             }
         }
 
-        // Fallback to configured
+        if (bestScore >= 4) {
+            R = best;
+            g_localIndex = bestLocal;
+            R.ready = true;
+            return;
+        }
+
         R.entList = R.hw + off::HW_ENTITY_LIST;
         R.entStride = off::ENT_STRIDE;
         R.offOrigin = off::ENT_ORIGIN;
         R.offMsgNum = off::ENT_MSGNUM;
         R.offHealth = off::ENT_HEALTH;
         R.offTeam = off::ENT_TEAM;
-        snprintf(R.note, sizeof(R.note), "fallback configured offsets");
+        snprintf(R.note, sizeof(R.note), "fallback score=%d", bestScore);
         R.ready = true;
     }
 
@@ -362,74 +394,84 @@ void OnCreateMove(sdk::UserCmd* cmd, bool& sendPacket) {
     if (!cmd) return;
     g_lastCreateMoveMs = GetTickCount();
 
+    const int IN_ATTACK = (1 << 0);
+    const int IN_JUMP   = (1 << 1);
+
     uintptr_t cl = util::Mod(off::MOD_CLIENT);
     if (cl && off::CL_PUNCHANGLE) util::Read(cl + off::CL_PUNCHANGLE, g_punch);
 
+    // RCS always applies when enabled
     if (g_cfg.aimRcs) {
         cmd->viewangles.x -= g_punch.x * g_cfg.aimRcsScale;
         cmd->viewangles.y -= g_punch.y * g_cfg.aimRcsScale;
     }
 
-    // Bunnyhop - basic (onground FILL needed for perfect behavior)
+    // Bunnyhop: simple hold; onground read is build-dependent, keep safe default
     if (g_cfg.bhop && (GetAsyncKeyState(VK_SPACE) & 0x8000)) {
-        const int IN_JUMP = (1 << 1);
-        cmd->buttons |= IN_JUMP;
-        // FILL: read FL_ONGROUND from pmove; clear IN_JUMP when not onground
+        static bool flip = false;
+        cmd->buttons |= flip ? IN_JUMP : 0;
+        flip = !flip;
     }
 
-    if (!g_cfg.aimEnabled && !g_cfg.aimSilent) {
-        cmd->viewangles.z = 0.f;
-        return;
-    }
+    bool wantAim = g_cfg.aimEnabled || g_cfg.aimSilent;
+    if (wantAim) {
+        sdk::Vec3 local{};
+        if (GetLocal(local)) {
+            auto players = Collect();
+            sdk::Vec3 view = cmd->viewangles;
+            if (cl && off::CL_VIEWANGLES) util::Read(cl + off::CL_VIEWANGLES, view);
 
-    sdk::Vec3 local{};
-    if (!GetLocal(local)) return;
-    auto players = Collect();
-
-    sdk::Vec3 view = cmd->viewangles;
-    if (cl && off::CL_VIEWANGLES) util::Read(cl + off::CL_VIEWANGLES, view);
-
-    float best = g_cfg.aimFov;
-    bool found = false;
-    sdk::Vec3 bestAng{};
-    for (const auto& p : players) {
-        if (!p.alive) continue;
-        if (g_cfg.aimTeamCheck && p.teammate) continue;
-        if (g_cfg.espType == 0 && p.teammate) continue;
-        if (p.distance > g_cfg.espMaxDist) continue;
-        sdk::Vec3 target = p.head;
-        if (g_cfg.aimBone == 1) { target = p.origin; target.z += 18.f; }
-        else if (g_cfg.aimBone == 2) { target = p.origin; target.z += 10.f; }
-        float f = sdk::FovBetween(view, local, target);
-        if (f < best) {
-            best = f;
-            bestAng = sdk::CalcAngle(local, target);
-            if (g_cfg.aimRcs) {
-                bestAng.x -= g_punch.x * g_cfg.aimRcsScale;
-                bestAng.y -= g_punch.y * g_cfg.aimRcsScale;
+            float best = g_cfg.aimFov;
+            bool found = false;
+            sdk::Vec3 bestAng{};
+            for (const auto& p : players) {
+                if (!p.alive) continue;
+                if (g_cfg.aimTeamCheck && p.teammate) continue;
+                if (g_cfg.espType == 0 && p.teammate) continue;
+                if (p.distance > g_cfg.espMaxDist) continue;
+                sdk::Vec3 target = p.head;
+                if (g_cfg.aimBone == 1) { target = p.origin; target.z += 18.f; }
+                else if (g_cfg.aimBone == 2) { target = p.origin; target.z += 10.f; }
+                float f = sdk::FovBetween(view, local, target);
+                if (f < best) {
+                    best = f;
+                    bestAng = sdk::CalcAngle(local, target);
+                    if (g_cfg.aimRcs) {
+                        bestAng.x -= g_punch.x * g_cfg.aimRcsScale;
+                        bestAng.y -= g_punch.y * g_cfg.aimRcsScale;
+                    }
+                    found = true;
+                }
             }
-            found = true;
+
+            if (found) {
+                if (g_cfg.aimSilent) {
+                    cmd->viewangles = bestAng;
+                    sendPacket = false;
+                } else {
+                    sdk::Vec3 d;
+                    d.x = sdk::NormalizeYaw(bestAng.x - cmd->viewangles.x);
+                    d.y = sdk::NormalizeYaw(bestAng.y - cmd->viewangles.y);
+                    float sm = (std::max)(1.f, g_cfg.aimSmooth);
+                    cmd->viewangles.x += d.x / sm;
+                    cmd->viewangles.y += d.y / sm;
+                }
+                if (g_cfg.aimAutoFire) cmd->buttons |= IN_ATTACK;
+            }
         }
     }
 
-    if (found) {
-        if (g_cfg.aimSilent) {
-            cmd->viewangles = bestAng;
-            sendPacket = false;
-        } else {
-            sdk::Vec3 d;
-            d.x = sdk::NormalizeYaw(bestAng.x - cmd->viewangles.x);
-            d.y = sdk::NormalizeYaw(bestAng.y - cmd->viewangles.y);
-            float sm = (std::max)(1.f, g_cfg.aimSmooth);
-            cmd->viewangles.x += d.x / sm;
-            cmd->viewangles.y += d.y / sm;
-        }
-        if (g_cfg.aimAutoFire) cmd->buttons |= (1 << 0); // IN_ATTACK
-    }
+    // Simple triggerbot fallback when aim off: fire key emulation not done here; keep safe no-op
+    (void)sendPacket;
 
     cmd->viewangles.x = util::Clamp(cmd->viewangles.x, -89.f, 89.f);
     cmd->viewangles.y = sdk::NormalizeYaw(cmd->viewangles.y);
     cmd->viewangles.z = 0.f;
+}
+
+void OnPlayerMove(void* /*ppmove*/, int /*server*/) {
+    // Fallback hook: marks activity; useful for builds where we hook PlayerMove.
+    g_lastCreateMoveMs = GetTickCount();
 }
 
 void OnDraw(const sdk::Screen& s) {
@@ -488,14 +530,15 @@ void OnDraw(const sdk::Screen& s) {
         uintptr_t hw = util::Mod(off::MOD_HW);
         uintptr_t cl = util::Mod(off::MOD_CLIENT);
         bool cm = hooks::CreateMoveInstalled();
-        render::Text(px + 8.f, py + 36.f, cm ? sdk::Color{0.3f,1.f,0.4f,1} : sdk::Color{1.f,0.35f,0.35f,1},
-                     "CreateMove: %s", cm ? "HOOKED" : "NOT FOUND");
+        bool pm = hooks::PlayerMoveInstalled();
+        render::Text(px + 8.f, py + 36.f, (cm||pm) ? sdk::Color{0.3f,1.f,0.4f,1} : sdk::Color{1.f,0.35f,0.35f,1},
+                     "CM:%s PM:%s", cm ? "ON" : "NO", pm ? "ON" : "NO");
         render::Text(px + 8.f, py + 52.f, {0.9f,0.9f,0.9f,1}, "hw: 0x%08X", static_cast<unsigned>(hw));
         render::Text(px + 8.f, py + 68.f, {0.9f,0.9f,0.9f,1}, "cl: 0x%08X", static_cast<unsigned>(cl));
         render::Text(px + 8.f, py + 84.f, {0.9f,0.9f,0.9f,1}, "Local idx=%d team=%d", g_localIndex, g_localTeam);
         render::Text(px + 8.f, py + 100.f, {0.9f,0.9f,0.9f,1}, "Players=%d  CM=%s", g_lastPlayerCount, CreateMoveActive() ? "yes" : "no");
         render::Text(px + 8.f, py + 116.f, {0.9f,0.9f,0.9f,1}, "Punch %.2f %.2f", g_punch.x, g_punch.y);
-        render::Text(px + 8.f, py + 136.f, {0.75f,0.75f,0.78f,1}, "List 0x%08X S 0x%X", (unsigned)R.entList, (unsigned)R.entStride);
+        render::Text(px + 8.f, py + 136.f, {0.75f,0.75f,0.78f,1}, "List 0x%08X S0x%X", (unsigned)R.entList, (unsigned)R.entStride);
         render::Text(px + 8.f, py + 150.f, {0.75f,0.75f,0.78f,1}, "%s", R.note[0] ? R.note : "resolving...");
 
         static DWORD lastDump = 0;
@@ -517,11 +560,31 @@ void OnDraw(const sdk::Screen& s) {
                     fprintf(df, "Players: %d\n", g_lastPlayerCount);
                     fprintf(df, "Punch: %.2f %.2f\n", g_punch.x, g_punch.y);
                     fprintf(df, "CM active: %s\n", CreateMoveActive() ? "yes" : "no");
+                    fprintf(df, "PM hooked: %s\n", hooks::PlayerMoveInstalled() ? "yes" : "no");
                     fprintf(df, "EntList: 0x%08X\n", static_cast<unsigned>(R.entList));
                     fprintf(df, "Stride: 0x%X\n", static_cast<unsigned>(R.entStride));
                     fprintf(df, "OriginOff: 0x%X MsgOff: 0x%X HpOff: 0x%X TeamOff: 0x%X\n",
                             (unsigned)R.offOrigin,(unsigned)R.offMsgNum,(unsigned)R.offHealth,(unsigned)R.offTeam);
                     fprintf(df, "Note: %s\n", R.note);
+
+                    // raw entity dump for offset discovery
+                    if (R.entList && R.entStride) {
+                        fprintf(df, "--- raw slots 1..8 ---\n");
+                        for (int i = 1; i <= 8; ++i) {
+                            uintptr_t ent = R.entList + static_cast<uintptr_t>(i) * R.entStride;
+                            int msg=0,hp=0,team=0; sdk::Vec3 o{};
+                            util::Read(ent + R.offMsgNum, msg);
+                            util::Read(ent + R.offHealth, hp);
+                            util::Read(ent + R.offTeam, team);
+                            util::Read(ent + R.offOrigin, o);
+                            // also sample common origin candidates
+                            sdk::Vec3 o2{}, o3{}, o4{}; int msg2=0,msg3=0;
+                            util::Read(ent + 0x2C, o2); util::Read(ent + 0x3C, o3); util::Read(ent + 0x5C, o4);
+                            util::Read(ent + 0x04, msg2); util::Read(ent + 0x0C, msg3);
+                            fprintf(df, "[%d] msg=%d hp=%d team=%d o=(%.1f,%.1f,%.1f) o2c=(%.1f,%.1f,%.1f) o3c=(%.1f,%.1f,%.1f) o5c=(%.1f,%.1f,%.1f) m04=%d m0c=%d\n",
+                                    i, msg, hp, team, o.x,o.y,o.z, o2.x,o2.y,o2.z, o3.x,o3.y,o3.z, o4.x,o4.y,o4.z, msg2, msg3);
+                        }
+                    }
                     fclose(df);
                 }
             }
