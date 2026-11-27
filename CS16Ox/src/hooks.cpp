@@ -181,4 +181,7 @@ void Remove() {
     render::Shutdown();
     g_installed.store(false);
 }
+
+bool CreateMoveInstalled() { return g_cmInstalled.load(); }
+void* SwapBuffersTarget() { return g_swapTarget; }
 } // namespace hooks

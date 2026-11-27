@@ -79,6 +79,7 @@ struct Config {
     bool watermark = true;
     bool localInfo = true;
     bool spectatorList = false;
+    bool debugPanel = true;
 
     // Aimbot
     bool aimEnabled = false;

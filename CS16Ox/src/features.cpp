@@ -3,6 +3,7 @@
 #include "render.h"
 #include "offsets.h"
 #include "util.h"
+#include "hooks.h"
 #include <windows.h>
 #include <vector>
 #include <cstdio>
@@ -15,6 +16,8 @@ namespace {
     int g_localTeam = 0;
     int g_localIndex = 1;
     sdk::Vec3 g_localOrigin{};
+    int g_lastPlayerCount = 0;
+    DWORD g_lastCreateMoveMs = 0;
 
     bool GetLocal(sdk::Vec3& origin) {
         uintptr_t hw = util::Mod(off::MOD_HW);
@@ -67,6 +70,7 @@ namespace {
             snprintf(p.name, sizeof(p.name), "ID %d", i);
             if (p.alive) out.push_back(p);
         }
+        g_lastPlayerCount = static_cast<int>(out.size());
         return out;
     }
 
@@ -248,6 +252,7 @@ namespace {
 
 void OnCreateMove(sdk::UserCmd* cmd, bool& sendPacket) {
     if (!cmd) return;
+    g_lastCreateMoveMs = GetTickCount();
 
     uintptr_t cl = util::Mod(off::MOD_CLIENT);
     if (cl && off::CL_PUNCHANGLE) util::Read(cl + off::CL_PUNCHANGLE, g_punch);
@@ -359,9 +364,41 @@ void OnDraw(const sdk::Screen& s) {
         render::Text(s.w - 182.f, 116.f, {0.65f,0.65f,0.68f,1}, "engine hook required");
     }
 
+    if (g_cfg.debugPanel) {
+        float px = s.w - 330.f;
+        float py = 120.f;
+        float pw = 310.f;
+        float ph = 170.f;
+        render::Filled(px, py, pw, ph, {0.086f,0.094f,0.114f,0.82f});
+        render::Rect(px, py, pw, ph, g_cfg.accent, 1.f);
+        render::Filled(px, py, pw, 22.f, {g_cfg.accent.r, g_cfg.accent.g, g_cfg.accent.b, 0.25f});
+        render::Text(px + 8.f, py + 15.f, {1,1,1,1}, "DEBUG / HOOK STATUS");
+
+        uintptr_t hw = util::Mod(off::MOD_HW);
+        uintptr_t cl = util::Mod(off::MOD_CLIENT);
+        bool cm = hooks::CreateMoveInstalled();
+        render::Text(px + 8.f, py + 38.f, cm ? sdk::Color{0.3f,1.f,0.4f,1} : sdk::Color{1.f,0.35f,0.35f,1},
+                     "CreateMove: %s", cm ? "HOOKED" : "NOT FOUND");
+        render::Text(px + 8.f, py + 54.f, {0.9f,0.9f,0.9f,1}, "SwapBuffers: 0x%p", hooks::SwapBuffersTarget());
+        render::Text(px + 8.f, py + 70.f, {0.9f,0.9f,0.9f,1}, "hw.dll: 0x%p  client.dll: 0x%p", (void*)hw, (void*)cl);
+        render::Text(px + 8.f, py + 86.f, {0.9f,0.9f,0.9f,1}, "Local: idx=%d team=%d  Players: %d", g_localIndex, g_localTeam, g_lastPlayerCount);
+        render::Text(px + 8.f, py + 102.f, {0.9f,0.9f,0.9f,1}, "Punch: %.2f %.2f  CM active: %s", g_punch.x, g_punch.y, CreateMoveActive() ? "yes" : "no");
+        render::Text(px + 8.f, py + 122.f, {0.75f,0.75f,0.78f,1}, "If Players=0: offsets.h FILL wrong.");
+        render::Text(px + 8.f, py + 138.f, {0.75f,0.75f,0.78f,1}, "If CM NOT FOUND: no client export.");
+        render::Text(px + 8.f, py + 154.f, {0.75f,0.75f,0.78f,1}, "Use Debug panel to tune offsets.");
+    }
+
     if (g_cfg.hitMarker) {
         // hitmarker is event-driven; placeholder dot when enabled to show it's wired
         // real implementation needs damage event hook
     }
 }
 } // namespace features
+
+int features::LastPlayerCount() { return g_lastPlayerCount; }
+int features::LocalIndex() { return g_localIndex; }
+int features::LocalTeam() { return g_localTeam; }
+bool features::CreateMoveActive() { return g_lastCreateMoveMs != 0 && (GetTickCount() - g_lastCreateMoveMs) < 2000; }
+float features::LastPunchX() { return g_punch.x; }
+float features::LastPunchY() { return g_punch.y; }
+

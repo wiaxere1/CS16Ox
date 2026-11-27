@@ -383,6 +383,7 @@ namespace {
             Checkbox("Watermark", g_cfg.watermark);
             Checkbox("Local Info", g_cfg.localInfo);
             Checkbox("Spectator List", g_cfg.spectatorList);
+        Checkbox("Debug Panel", g_cfg.debugPanel);
         }
 
         render::ResetClip();

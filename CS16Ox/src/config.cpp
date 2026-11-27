@@ -110,6 +110,7 @@ bool Save(const std::string& path) {
     W(f, "watermark", g_cfg.watermark);
     W(f, "localInfo", g_cfg.localInfo);
     W(f, "spectatorList", g_cfg.spectatorList);
+    W(f, "debugPanel", g_cfg.debugPanel);
 
     W(f, "aimEnabled", g_cfg.aimEnabled);
     W(f, "aimSilent", g_cfg.aimSilent);
@@ -216,6 +217,7 @@ bool Load(const std::string& path) {
         else if (!strcmp(k,"watermark")) B(g_cfg.watermark);
         else if (!strcmp(k,"localInfo")) B(g_cfg.localInfo);
         else if (!strcmp(k,"spectatorList")) B(g_cfg.spectatorList);
+        else if (!strcmp(k,"debugPanel")) B(g_cfg.debugPanel);
 
         else if (!strcmp(k,"aimEnabled")) B(g_cfg.aimEnabled);
         else if (!strcmp(k,"aimSilent")) B(g_cfg.aimSilent);
