@@ -365,11 +365,14 @@ void OnDraw(const sdk::Screen& s) {
     }
 
     if (g_cfg.debugPanel) {
-        float px = s.w - 330.f;
-        float py = 120.f;
-        float pw = 310.f;
-        float ph = 170.f;
-        render::Filled(px, py, pw, ph, {0.086f,0.094f,0.114f,0.82f});
+        float pw = 320.f;
+        float ph = 156.f;
+        float px = 12.f;
+        float py = 44.f;
+        if (px + pw > s.w - 8.f) px = (std::max)(8.f, s.w - pw - 8.f);
+        if (py + ph > s.h - 8.f) py = (std::max)(8.f, s.h - ph - 8.f);
+
+        render::Filled(px, py, pw, ph, {0.086f,0.094f,0.114f,0.84f});
         render::Rect(px, py, pw, ph, g_cfg.accent, 1.f);
         render::Filled(px, py, pw, 22.f, {g_cfg.accent.r, g_cfg.accent.g, g_cfg.accent.b, 0.25f});
         render::Text(px + 8.f, py + 15.f, {1,1,1,1}, "DEBUG / HOOK STATUS");
@@ -377,15 +380,39 @@ void OnDraw(const sdk::Screen& s) {
         uintptr_t hw = util::Mod(off::MOD_HW);
         uintptr_t cl = util::Mod(off::MOD_CLIENT);
         bool cm = hooks::CreateMoveInstalled();
-        render::Text(px + 8.f, py + 38.f, cm ? sdk::Color{0.3f,1.f,0.4f,1} : sdk::Color{1.f,0.35f,0.35f,1},
+        render::Text(px + 8.f, py + 36.f, cm ? sdk::Color{0.3f,1.f,0.4f,1} : sdk::Color{1.f,0.35f,0.35f,1},
                      "CreateMove: %s", cm ? "HOOKED" : "NOT FOUND");
-        render::Text(px + 8.f, py + 54.f, {0.9f,0.9f,0.9f,1}, "SwapBuffers: 0x%p", hooks::SwapBuffersTarget());
-        render::Text(px + 8.f, py + 70.f, {0.9f,0.9f,0.9f,1}, "hw.dll: 0x%p  client.dll: 0x%p", (void*)hw, (void*)cl);
-        render::Text(px + 8.f, py + 86.f, {0.9f,0.9f,0.9f,1}, "Local: idx=%d team=%d  Players: %d", g_localIndex, g_localTeam, g_lastPlayerCount);
-        render::Text(px + 8.f, py + 102.f, {0.9f,0.9f,0.9f,1}, "Punch: %.2f %.2f  CM active: %s", g_punch.x, g_punch.y, CreateMoveActive() ? "yes" : "no");
-        render::Text(px + 8.f, py + 122.f, {0.75f,0.75f,0.78f,1}, "If Players=0: offsets.h FILL wrong.");
-        render::Text(px + 8.f, py + 138.f, {0.75f,0.75f,0.78f,1}, "If CM NOT FOUND: no client export.");
-        render::Text(px + 8.f, py + 154.f, {0.75f,0.75f,0.78f,1}, "Use Debug panel to tune offsets.");
+        render::Text(px + 8.f, py + 52.f, {0.9f,0.9f,0.9f,1}, "hw: 0x%08X", static_cast<unsigned>(hw));
+        render::Text(px + 8.f, py + 68.f, {0.9f,0.9f,0.9f,1}, "cl: 0x%08X", static_cast<unsigned>(cl));
+        render::Text(px + 8.f, py + 84.f, {0.9f,0.9f,0.9f,1}, "Local idx=%d team=%d", g_localIndex, g_localTeam);
+        render::Text(px + 8.f, py + 100.f, {0.9f,0.9f,0.9f,1}, "Players=%d  CM=%s", g_lastPlayerCount, CreateMoveActive() ? "yes" : "no");
+        render::Text(px + 8.f, py + 116.f, {0.9f,0.9f,0.9f,1}, "Punch %.2f %.2f", g_punch.x, g_punch.y);
+        render::Text(px + 8.f, py + 136.f, {0.75f,0.75f,0.78f,1}, "Dump: %%TEMP%%\\cs16ox_debug.txt");
+        render::Text(px + 8.f, py + 150.f, {0.75f,0.75f,0.78f,1}, "Players 0 = offsets.h wrong");
+
+        static DWORD lastDump = 0;
+        DWORD now = GetTickCount();
+        if (now - lastDump > 1000) {
+            lastDump = now;
+            char path[MAX_PATH]{};
+            DWORD n = GetTempPathA(MAX_PATH, path);
+            if (n > 0 && n < MAX_PATH) {
+                strcat_s(path, "cs16ox_debug.txt");
+                FILE* df = nullptr;
+                fopen_s(&df, path, "wt");
+                if (df) {
+                    fprintf(df, "CreateMove: %s\n", cm ? "HOOKED" : "NOT FOUND");
+                    fprintf(df, "SwapBuffers: 0x%p\n", hooks::SwapBuffersTarget());
+                    fprintf(df, "hw.dll: 0x%08X\n", static_cast<unsigned>(hw));
+                    fprintf(df, "client.dll: 0x%08X\n", static_cast<unsigned>(cl));
+                    fprintf(df, "Local: idx=%d team=%d\n", g_localIndex, g_localTeam);
+                    fprintf(df, "Players: %d\n", g_lastPlayerCount);
+                    fprintf(df, "Punch: %.2f %.2f\n", g_punch.x, g_punch.y);
+                    fprintf(df, "CM active: %s\n", CreateMoveActive() ? "yes" : "no");
+                    fclose(df);
+                }
+            }
+        }
     }
 
     if (g_cfg.hitMarker) {
