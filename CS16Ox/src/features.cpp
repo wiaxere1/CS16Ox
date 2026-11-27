@@ -3,15 +3,18 @@
 #include "render.h"
 #include "offsets.h"
 #include "util.h"
+#include <windows.h>
 #include <vector>
 #include <cstdio>
 #include <algorithm>
+#include <cmath>
 
 namespace features {
 namespace {
     sdk::Vec3 g_punch{};
     int g_localTeam = 0;
     int g_localIndex = 1;
+    sdk::Vec3 g_localOrigin{};
 
     bool GetLocal(sdk::Vec3& origin) {
         uintptr_t hw = util::Mod(off::MOD_HW);
@@ -28,6 +31,7 @@ namespace {
         if (!util::Read(ent + off::ENT_ORIGIN, o)) return false;
         util::Read(ent + off::ENT_TEAM, team);
         origin = o;
+        g_localOrigin = o;
         g_localTeam = team;
         return true;
     }
@@ -54,59 +58,191 @@ namespace {
             sdk::PlayerInfo p{};
             p.index = i;
             p.alive = health > 0 && health <= 255;
-            p.health = health;
+            p.health = (std::max)(0, (std::min)(health, 100));
             p.team = team;
             p.teammate = (g_localTeam != 0 && team == g_localTeam);
             p.origin = origin;
             p.head = origin; p.head.z += 25.f;
             p.distance = (origin - local).Len();
-            snprintf(p.name, sizeof(p.name), "Player %d", i);
+            snprintf(p.name, sizeof(p.name), "ID %d", i);
             if (p.alive) out.push_back(p);
         }
         return out;
     }
 
-    void DrawBox(const sdk::Vec2& head, const sdk::Vec2& foot, const sdk::PlayerInfo& p) {
+    bool ShouldShowPlayer(const sdk::PlayerInfo& p) {
+        if (g_cfg.espType == 0 && p.teammate) return false;  // Enemy only
+        if (g_cfg.espType == 1 && !p.teammate) return false; // Team only
+        if (p.distance > g_cfg.espMaxDist) return false;
+        return true;
+    }
+
+    sdk::Color HealthColor(int hp) {
+        float t = util::Clamp(hp / 100.f, 0.f, 1.f);
+        return {1.f - t, t, 0.15f, 0.95f};
+    }
+
+    void DrawCrosshair(const sdk::Screen& s) {
+        float cx = s.w * 0.5f;
+        float cy = s.h * 0.5f;
+        if (g_cfg.crosshairRecoil) {
+            cx -= g_punch.y * 2.f;
+            cy += g_punch.x * 2.f;
+        }
+        sdk::Color c = g_cfg.accent;
+        c.a = 0.95f;
+        if (g_cfg.crosshairStyle == 0) { // cross
+            render::Line(cx - 8, cy, cx - 2, cy, c, 1.5f);
+            render::Line(cx + 2, cy, cx + 8, cy, c, 1.5f);
+            render::Line(cx, cy - 8, cx, cy - 2, c, 1.5f);
+            render::Line(cx, cy + 2, cx, cy + 8, c, 1.5f);
+        } else if (g_cfg.crosshairStyle == 1) { // dot
+            render::FilledCircle(cx, cy, 2.5f, c, 10);
+        } else { // circle
+            render::Circle(cx, cy, 8.f, c, 24, 1.5f);
+            render::FilledCircle(cx, cy, 1.5f, c, 8);
+        }
+    }
+
+    void DrawSkeletonApprox(const sdk::Vec2& head, const sdk::Vec2& foot, const sdk::Color& col) {
+        float h = foot.y - head.y;
+        float cx = (head.x + foot.x) * 0.5f;
+        float top = head.y;
+        sdk::Vec2 neck{cx, top + h * 0.12f};
+        sdk::Vec2 chest{cx, top + h * 0.28f};
+        sdk::Vec2 pelvis{cx, top + h * 0.52f};
+        sdk::Vec2 lsh{cx - h*0.12f, top + h*0.20f};
+        sdk::Vec2 rsh{cx + h*0.12f, top + h*0.20f};
+        sdk::Vec2 lel{cx - h*0.18f, top + h*0.36f};
+        sdk::Vec2 rel{cx + h*0.18f, top + h*0.36f};
+        sdk::Vec2 lha{cx - h*0.20f, top + h*0.50f};
+        sdk::Vec2 rha{cx + h*0.20f, top + h*0.50f};
+        sdk::Vec2 lkn{cx - h*0.10f, top + h*0.72f};
+        sdk::Vec2 rkn{cx + h*0.10f, top + h*0.72f};
+        sdk::Vec2 lfo{cx - h*0.12f, top + h*0.96f};
+        sdk::Vec2 rfo{cx + h*0.12f, top + h*0.96f};
+        sdk::Color sk = g_cfg.colSkeleton;
+        sk.a = col.a;
+        auto B = [&](sdk::Vec2 a, sdk::Vec2 b){ render::Line(a.x,a.y,b.x,b.y,sk,1.2f); };
+        B({cx, top + h*0.06f}, neck); B(neck, chest); B(chest, pelvis);
+        B(neck,lsh); B(lsh,lel); B(lel,lha);
+        B(neck,rsh); B(rsh,rel); B(rel,rha);
+        B(pelvis,lkn); B(lkn,lfo);
+        B(pelvis,rkn); B(rkn,rfo);
+    }
+
+    void DrawPlayer(const sdk::PlayerInfo& p, const sdk::Screen& s) {
+        sdk::Vec2 foot{}, head{};
+        sdk::Vec3 head3 = p.origin; head3.z += 25.f;
+        if (!render::WorldToScreen(p.origin, foot, s)) return;
+        if (!render::WorldToScreen(head3, head, s)) { head = foot; head.y -= 30.f; }
+
         float h = foot.y - head.y;
         if (h < 5.f) h = 5.f;
         float w = h * 0.45f;
         float x = head.x - w * 0.5f;
         float y = head.y;
-        sdk::Color col = p.teammate ? g_cfg.colTeam : g_cfg.colEnemy;
 
-        if (g_cfg.espFilled) render::Filled(x, y, w, h, g_cfg.colFill);
+        sdk::Color col = p.teammate ? g_cfg.colTeam : g_cfg.colEnemy;
+        sdk::Color fill = g_cfg.colFill;
+        fill.a = g_cfg.espFillAlpha;
+
+        if (g_cfg.glowEnabled) {
+            sdk::Color gc = g_cfg.glowHealthBased ? HealthColor(p.health) : g_cfg.colGlow;
+            gc.a = 0.25f;
+            render::Rect(x - 3.f, y - 3.f, w + 6.f, h + 6.f, gc, 2.f);
+        }
+
+        if (g_cfg.espFilled) render::Filled(x, y, w, h, fill);
         if (g_cfg.espBox) {
-            render::Rect(x - 1, y - 1, w + 2, h + 2, {0,0,0,0.75f}, 1.f);
-            render::Rect(x, y, w, h, col, 1.f);
+            if (g_cfg.espOutline) {
+                render::Rect(x - 1.f, y - 1.f, w + 2.f, h + 2.f, {0,0,0,0.8f}, 1.f);
+                render::Rect(x + 1.f, y + 1.f, w - 2.f, h - 2.f, {0,0,0,0.8f}, 1.f);
+            }
+            render::Rect(x, y, w, h, col, 1.2f);
         }
         if (g_cfg.espCorner) {
-            float c = w * 0.25f;
-            sdk::Color bk{0,0,0,0.8f};
+            float cLen = w * 0.25f;
+            sdk::Color bk{0,0,0,0.85f};
             auto corner = [&](float x1,float y1,float x2,float y2,float x3,float y3){
                 render::Line(x1,y1,x2,y2,bk,3.f); render::Line(x2,y2,x3,y3,bk,3.f);
-                render::Line(x1,y1,x2,y2,col,1.f); render::Line(x2,y2,x3,y3,col,1.f);
+                render::Line(x1,y1,x2,y2,col,1.2f); render::Line(x2,y2,x3,y3,col,1.2f);
             };
-            corner(x, y+c, x, y, x+c, y);
-            corner(x+w-c, y, x+w, y, x+w, y+c);
-            corner(x, y+h-c, x, y+h, x+c, y+h);
-            corner(x+w-c, y+h, x+w, y+h, x+w, y+h-c);
+            corner(x, y+cLen, x, y, x+cLen, y);
+            corner(x+w-cLen, y, x+w, y, x+w, y+cLen);
+            corner(x, y+h-cLen, x, y+h, x+cLen, y+h);
+            corner(x+w-cLen, y+h, x+w, y+h, x+w, y+h-cLen);
         }
-        if (g_cfg.espHealth) {
+
+        if (g_cfg.espHealthBar) {
             float hp = util::Clamp(static_cast<float>(p.health), 0.f, 100.f);
             float hh = h * (hp / 100.f);
-            render::Filled(x - 5.f, y, 3.f, h, {0.15f,0.15f,0.15f,0.9f});
-            sdk::Color hc{1.f - hp/100.f, hp/100.f, 0.f, 0.95f};
-            render::Filled(x - 5.f, y + h - hh, 3.f, hh, hc);
+            render::Filled(x - 6.f, y, 3.f, h, {0.12f,0.12f,0.12f,0.9f});
+            render::Filled(x - 6.f, y + h - hh, 3.f, hh, HealthColor(p.health));
+            render::Text(x - 22.f, y + h - hh + 4.f, {1,1,1,0.9f}, "%d", p.health);
         }
-        if (g_cfg.espArmor && p.armor > 0) {
+        if (g_cfg.espArmorBar && p.armor > 0) {
             float ap = util::Clamp(static_cast<float>(p.armor), 0.f, 100.f);
             float ah = h * (ap / 100.f);
-            render::Filled(x + w + 2.f, y, 3.f, h, {0.15f,0.15f,0.15f,0.9f});
-            render::Filled(x + w + 2.f, y + h - ah, 3.f, ah, {0.2f,0.5f,1.f,0.95f});
+            render::Filled(x + w + 3.f, y, 3.f, h, {0.12f,0.12f,0.12f,0.9f});
+            render::Filled(x + w + 3.f, y + h - ah, 3.f, ah, {0.2f,0.5f,1.f,0.95f});
         }
-        if (g_cfg.espName) render::Text(x, y - 2.f, {1,1,1,1}, "%s", p.name);
-        if (g_cfg.espDistance) render::Text(x, y + h + 12.f, {0.85f,0.85f,0.85f,1.f}, "%.0fu", p.distance);
-        if (g_cfg.espHeadDot) render::FilledCircle(head.x, head.y, 2.5f, col, 12);
+
+        if (g_cfg.espSkeleton) DrawSkeletonApprox(head, foot, col);
+        if (g_cfg.espHeadBox) render::Rect(head.x - h*0.08f, head.y, h*0.16f, h*0.12f, col, 1.f);
+        if (g_cfg.espHitboxes) {
+            render::Rect(head.x - h*0.08f, head.y, h*0.16f, h*0.12f, {1,0.3f,0.3f,0.8f}, 1.f);
+            render::Rect(x + w*0.2f, y + h*0.18f, w*0.6f, h*0.28f, {0.95f,0.8f,0.2f,0.7f}, 1.f);
+        }
+
+        float textY = y - 4.f;
+        if (g_cfg.espName) { render::Text(x, textY, {1,1,1,1}, "%s", p.name); textY -= 12.f; }
+
+        float bottomY = y + h + 12.f;
+        if (g_cfg.espDistance) { render::Text(x, bottomY, {0.85f,0.85f,0.85f,1}, "%.0fm", p.distance / 32.f); bottomY += 12.f; }
+        if (g_cfg.espWeapon) { render::Text(x, bottomY, {0.9f,0.9f,0.7f,1}, "weapon"); }
+
+        if (g_cfg.espFlags) {
+            float fx = x + w + 8.f;
+            float fy = y + 2.f;
+            if (p.health < 30) { render::Text(fx, fy, {1,0.4f,0.4f,1}, "LOW"); fy += 12.f; }
+            if (p.distance < 300.f) { render::Text(fx, fy, {1,0.9f,0.4f,1}, "NEAR"); fy += 12.f; }
+        }
+
+        if (g_cfg.espSnaplines) {
+            float sx = s.w * 0.5f;
+            float sy = static_cast<float>(s.h);
+            if (g_cfg.espSnaplinePos == 0) sy = 0.f;
+            else if (g_cfg.espSnaplinePos == 2) sy = s.h * 0.5f;
+            sdk::Color sc = col; sc.a = 0.45f;
+            render::Line(sx, sy, foot.x, foot.y, sc, 1.f);
+        }
+    }
+
+    void DrawRadar(const sdk::Screen& s) {
+        if (!g_cfg.radarEnabled) return;
+        float size = g_cfg.radarSize;
+        float rx = s.w - size - 20.f;
+        float ry = 20.f;
+        render::Filled(rx, ry, size, size, {0.08f,0.09f,0.11f,0.75f});
+        render::Rect(rx, ry, size, size, g_cfg.accent, 1.f);
+        render::Line(rx + size*0.5f, ry, rx + size*0.5f, ry + size, {1,1,1,0.12f}, 1.f);
+        render::Line(rx, ry + size*0.5f, rx + size, ry + size*0.5f, {1,1,1,0.12f}, 1.f);
+        render::FilledCircle(rx + size*0.5f, ry + size*0.5f, 3.f, {1,1,1,1}, 10);
+
+        auto players = Collect();
+        for (const auto& p : players) {
+            if (g_cfg.espType == 0 && p.teammate) continue;
+            if (g_cfg.espType == 1 && !p.teammate) continue;
+            float dx = (p.origin.x - g_localOrigin.x) / (g_cfg.radarZoom * 10.f);
+            float dy = (p.origin.y - g_localOrigin.y) / (g_cfg.radarZoom * 10.f);
+            float px = rx + size*0.5f + dx;
+            float py = ry + size*0.5f - dy;
+            if (px < rx+2 || px > rx+size-2 || py < ry+2 || py > ry+size-2) continue;
+            sdk::Color c = p.teammate ? g_cfg.colTeam : g_cfg.colEnemy;
+            render::FilledCircle(px, py, 3.f, c, 8);
+        }
+        render::Text(rx + 6.f, ry + size - 6.f, {0.7f,0.7f,0.7f,1}, "RADAR");
     }
 }
 
@@ -119,6 +255,13 @@ void OnCreateMove(sdk::UserCmd* cmd, bool& sendPacket) {
     if (g_cfg.aimRcs) {
         cmd->viewangles.x -= g_punch.x * g_cfg.aimRcsScale;
         cmd->viewangles.y -= g_punch.y * g_cfg.aimRcsScale;
+    }
+
+    // Bunnyhop - basic (onground FILL needed for perfect behavior)
+    if (g_cfg.bhop && (GetAsyncKeyState(VK_SPACE) & 0x8000)) {
+        const int IN_JUMP = (1 << 1);
+        cmd->buttons |= IN_JUMP;
+        // FILL: read FL_ONGROUND from pmove; clear IN_JUMP when not onground
     }
 
     if (!g_cfg.aimEnabled && !g_cfg.aimSilent) {
@@ -139,11 +282,15 @@ void OnCreateMove(sdk::UserCmd* cmd, bool& sendPacket) {
     for (const auto& p : players) {
         if (!p.alive) continue;
         if (g_cfg.aimTeamCheck && p.teammate) continue;
+        if (g_cfg.espType == 0 && p.teammate) continue;
         if (p.distance > g_cfg.espMaxDist) continue;
-        float f = sdk::FovBetween(view, local, p.head);
+        sdk::Vec3 target = p.head;
+        if (g_cfg.aimBone == 1) { target = p.origin; target.z += 18.f; }
+        else if (g_cfg.aimBone == 2) { target = p.origin; target.z += 10.f; }
+        float f = sdk::FovBetween(view, local, target);
         if (f < best) {
             best = f;
-            bestAng = sdk::CalcAngle(local, p.head);
+            bestAng = sdk::CalcAngle(local, target);
             if (g_cfg.aimRcs) {
                 bestAng.x -= g_punch.x * g_cfg.aimRcsScale;
                 bestAng.y -= g_punch.y * g_cfg.aimRcsScale;
@@ -160,10 +307,11 @@ void OnCreateMove(sdk::UserCmd* cmd, bool& sendPacket) {
             sdk::Vec3 d;
             d.x = sdk::NormalizeYaw(bestAng.x - cmd->viewangles.x);
             d.y = sdk::NormalizeYaw(bestAng.y - cmd->viewangles.y);
-            float s = (std::max)(1.f, g_cfg.aimSmooth);
-            cmd->viewangles.x += d.x / s;
-            cmd->viewangles.y += d.y / s;
+            float sm = (std::max)(1.f, g_cfg.aimSmooth);
+            cmd->viewangles.x += d.x / sm;
+            cmd->viewangles.y += d.y / sm;
         }
+        if (g_cfg.aimAutoFire) cmd->buttons |= (1 << 0); // IN_ATTACK
     }
 
     cmd->viewangles.x = util::Clamp(cmd->viewangles.x, -89.f, 89.f);
@@ -173,38 +321,47 @@ void OnCreateMove(sdk::UserCmd* cmd, bool& sendPacket) {
 
 void OnDraw(const sdk::Screen& s) {
     if (g_cfg.watermark) {
-        render::Filled(10.f, 10.f, 360.f, 28.f, {0.08f,0.08f,0.10f,0.75f});
-        render::Rect(10.f, 10.f, 360.f, 28.f, g_cfg.accent, 1.f);
-        render::Text(18.f, 30.f, {1,1,1,1}, "CS16OX | oxware+ | absolute olliE");
+        const char* text = "CS16OX  |  oxware+  |  INSERT menu  |  END unload";
+        float tw = render::TextWidth(text) + 20.f;
+        render::Filled(12.f, 10.f, tw, 26.f, {0.086f,0.094f,0.114f,0.85f});
+        render::Rect(12.f, 10.f, tw, 26.f, g_cfg.accent, 1.f);
+        render::Filled(12.f, 10.f, 3.f, 26.f, g_cfg.accent);
+        render::Text(22.f, 28.f, {0.95f,0.95f,0.97f,1.f}, "%s", text);
     }
 
-    if (g_cfg.crosshair) {
-        float cx = s.w * 0.5f, cy = s.h * 0.5f;
-        render::Line(cx - 7, cy, cx + 7, cy, g_cfg.accent, 1.5f);
-        render::Line(cx, cy - 7, cx, cy + 7, g_cfg.accent, 1.5f);
+    if (g_cfg.crosshair) DrawCrosshair(s);
+
+    if (g_cfg.aimDrawFov && (g_cfg.aimEnabled || g_cfg.aimSilent)) {
+        float r = g_cfg.aimFov * (s.w / 180.f) * 1.5f;
+        render::Circle(s.w * 0.5f, s.h * 0.5f, r, {1,1,1,0.22f}, 64, 1.f);
     }
 
-    if (g_cfg.aimDrawFov && g_cfg.aimEnabled) {
-        render::Circle(s.w * 0.5f, s.h * 0.5f, g_cfg.aimFov * 4.f, {1,1,1,0.35f}, 48, 1.f);
+    if (g_cfg.localInfo) {
+        char buf[128]{};
+        snprintf(buf, sizeof(buf), "team: %d  idx: %d  punch: %.1f %.1f", g_localTeam, g_localIndex, g_punch.x, g_punch.y);
+        render::Text(14.f, s.h - 18.f, {0.75f,0.75f,0.78f,0.9f}, "%s", buf);
     }
 
-    if (!g_cfg.espEnabled) return;
-    auto players = Collect();
-    for (const auto& p : players) {
-        if (g_cfg.espTeamCheck && p.teammate) continue;
-        if (p.distance > g_cfg.espMaxDist) continue;
-
-        sdk::Vec2 foot{}, head{};
-        sdk::Vec3 head3 = p.origin; head3.z += 25.f;
-        if (!render::WorldToScreen(p.origin, foot, s)) continue;
-        if (!render::WorldToScreen(head3, head, s)) { head = foot; head.y -= 30.f; }
-
-        if (g_cfg.espSnapline) {
-            sdk::Color col = p.teammate ? g_cfg.colTeam : g_cfg.colEnemy;
-            col.a = 0.45f;
-            render::Line(s.w * 0.5f, static_cast<float>(s.h), foot.x, foot.y, col, 1.f);
+    if (g_cfg.espEnabled) {
+        auto players = Collect();
+        for (const auto& p : players) {
+            if (!ShouldShowPlayer(p)) continue;
+            DrawPlayer(p, s);
         }
-        DrawBox(head, foot, p);
+    }
+
+    DrawRadar(s);
+
+    if (g_cfg.spectatorList) {
+        render::Filled(s.w - 190.f, 80.f, 170.f, 24.f, {0.086f,0.094f,0.114f,0.75f});
+        render::Rect(s.w - 190.f, 80.f, 170.f, 24.f, g_cfg.accent, 1.f);
+        render::Text(s.w - 182.f, 97.f, {1,1,1,1}, "Spectators");
+        render::Text(s.w - 182.f, 116.f, {0.65f,0.65f,0.68f,1}, "engine hook required");
+    }
+
+    if (g_cfg.hitMarker) {
+        // hitmarker is event-driven; placeholder dot when enabled to show it's wired
+        // real implementation needs damage event hook
     }
 }
 } // namespace features
