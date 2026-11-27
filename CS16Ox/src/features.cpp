@@ -103,7 +103,8 @@ namespace {
         uintptr_t listCandidates[] = {
             R.hw + off::HW_ENTITY_LIST,
             R.hw + 0x005DBF28, R.hw + 0x00601A60, R.hw + 0x005EC2C0, R.hw + 0x0060A1C0,
-            R.hw + 0x007C75C0, R.hw + 0x0083A000, 0
+            R.hw + 0x007C75C0, R.hw + 0x0083A000, R.hw + 0x007C7BC0, R.hw + 0x007C5BC0,
+            R.hw + 0x00603A60, R.hw + 0x005E2F28, R.hw + 0x00842A28, R.hw + 0x009A3C80, 0
         };
         uintptr_t strides[]   = { 0x4F4, 0x4F8, 0x504, 0x508, 0x520, 0x3D4, 0x324, 0 };
         uintptr_t originOffs[]= { 0x38, 0x3C, 0x2C, 0x28, 0x5C, 0 };
@@ -569,20 +570,25 @@ void OnDraw(const sdk::Screen& s) {
 
                     // raw entity dump for offset discovery
                     if (R.entList && R.entStride) {
-                        fprintf(df, "--- raw slots 1..8 ---\n");
-                        for (int i = 1; i <= 8; ++i) {
+                        fprintf(df, "EntList rel hw+0x%X\n", (unsigned)(R.entList - R.hw));
+                        fprintf(df, "LocalIdxAddr: 0x%08X\n", (unsigned)R.localIndexAddr);
+                        fprintf(df, "--- raw slots 1..32 (nonzero or local marked *) ---\n");
+                        for (int i = 1; i <= 32; ++i) {
                             uintptr_t ent = R.entList + static_cast<uintptr_t>(i) * R.entStride;
                             int msg=0,hp=0,team=0; sdk::Vec3 o{};
                             util::Read(ent + R.offMsgNum, msg);
                             util::Read(ent + R.offHealth, hp);
                             util::Read(ent + R.offTeam, team);
                             util::Read(ent + R.offOrigin, o);
-                            // also sample common origin candidates
-                            sdk::Vec3 o2{}, o3{}, o4{}; int msg2=0,msg3=0;
-                            util::Read(ent + 0x2C, o2); util::Read(ent + 0x3C, o3); util::Read(ent + 0x5C, o4);
-                            util::Read(ent + 0x04, msg2); util::Read(ent + 0x0C, msg3);
-                            fprintf(df, "[%d] msg=%d hp=%d team=%d o=(%.1f,%.1f,%.1f) o2c=(%.1f,%.1f,%.1f) o3c=(%.1f,%.1f,%.1f) o5c=(%.1f,%.1f,%.1f) m04=%d m0c=%d\n",
-                                    i, msg, hp, team, o.x,o.y,o.z, o2.x,o2.y,o2.z, o3.x,o3.y,o3.z, o4.x,o4.y,o4.z, msg2, msg3);
+                            sdk::Vec3 o28{}, o2c{}, o34{}, o38{}, o3c{}, o5c{}; int m04=0,m08=0,m0c=0;
+                            util::Read(ent + 0x28, o28); util::Read(ent + 0x2C, o2c); util::Read(ent + 0x34, o34);
+                            util::Read(ent + 0x38, o38); util::Read(ent + 0x3C, o3c); util::Read(ent + 0x5C, o5c);
+                            util::Read(ent + 0x04, m04); util::Read(ent + 0x08, m08); util::Read(ent + 0x0C, m0c);
+                            bool any = msg!=0 || hp!=0 || team!=0 || SaneOrigin(o) || SaneOrigin(o28) || SaneOrigin(o2c) || SaneOrigin(o3c);
+                            if (any || i == g_localIndex) {
+                                fprintf(df, "[%02d]%s msg=%d hp=%d tm=%d o=(%.0f,%.0f,%.0f) o28=(%.0f,%.0f,%.0f) o2c=(%.0f,%.0f,%.0f) o3c=(%.0f,%.0f,%.0f) m04=%d m08=%d m0c=%d\n",
+                                        i, (i==g_localIndex)?"*":" ", msg, hp, team, o.x,o.y,o.z, o28.x,o28.y,o28.z, o2c.x,o2c.y,o2c.z, o3c.x,o3c.y,o3c.z, m04,m08,m0c);
+                            }
                         }
                     }
                     fclose(df);
