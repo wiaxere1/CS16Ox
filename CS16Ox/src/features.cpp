@@ -19,20 +19,127 @@ namespace {
     int g_lastPlayerCount = 0;
     DWORD g_lastCreateMoveMs = 0;
 
+    struct Resolved {
+        bool ready = false;
+        uintptr_t hw = 0;
+        uintptr_t cl = 0;
+        uintptr_t entList = 0;   // absolute
+        uintptr_t entStride = 0;
+        uintptr_t offOrigin = 0x38;
+        uintptr_t offAngles = 0x44;
+        uintptr_t offMsgNum = 0x08;
+        uintptr_t offHealth = 0x1E0;
+        uintptr_t offTeam = 0x1C8;
+        uintptr_t offIndex = 0x0;
+        uintptr_t localIndexAddr = 0; // absolute
+        char note[128]{};
+    } R;
+
+    bool SaneOrigin(const sdk::Vec3& o) {
+        return std::isfinite(o.x) && std::isfinite(o.y) && std::isfinite(o.z) &&
+               std::fabs(o.x) < 131072.f && std::fabs(o.y) < 131072.f && std::fabs(o.z) < 131072.f &&
+               !(o.x == 0.f && o.y == 0.f && o.z == 0.f);
+    }
+
+    bool TryLayout(uintptr_t hw, uintptr_t list, uintptr_t stride,
+                   uintptr_t oOrigin, uintptr_t oMsg, uintptr_t oHealth, uintptr_t oTeam,
+                   int localIdxGuess) {
+        for (int li = 1; li <= 32; ++li) {
+            int idx = (localIdxGuess >= 1 && localIdxGuess <= 32) ? localIdxGuess : li;
+            uintptr_t ent = list + static_cast<uintptr_t>(idx) * stride;
+            sdk::Vec3 origin{}; int msg=0, hp=0, team=0;
+            if (!util::Read(ent + oOrigin, origin)) continue;
+            if (!util::Read(ent + oMsg, msg)) continue;
+            if (!util::Read(ent + oHealth, hp)) continue;
+            if (!util::Read(ent + oTeam, team)) continue;
+            if (msg <= 0) continue;
+            if (!SaneOrigin(origin)) continue;
+            if (hp < 0 || hp > 255) continue;
+            if (team < 0 || team > 10) continue;
+            // Looks like a valid player entity
+            R.hw = hw; R.entList = list; R.entStride = stride;
+            R.offOrigin = oOrigin; R.offMsgNum = oMsg; R.offHealth = oHealth; R.offTeam = oTeam;
+            g_localIndex = idx;
+            snprintf(R.note, sizeof(R.note), "layout ok li=%d stride=0x%X", idx, (unsigned)stride);
+            return true;
+        }
+        return false;
+    }
+
+    void ResolveOffsets() {
+        if (R.ready) return;
+        R.hw = util::Mod(off::MOD_HW);
+        R.cl = util::Mod(off::MOD_CLIENT);
+        if (!R.hw) { snprintf(R.note, sizeof(R.note), "no hw.dll"); R.ready = true; return; }
+
+        // try read local index candidates
+        int localGuess = 1;
+        uintptr_t localIdxAddrs[] = {
+            R.hw + off::HW_LOCAL_INDEX,
+            R.hw + 0x005EC2F0, R.hw + 0x007C75B8, R.hw + 0x006E2C30, 0
+        };
+        for (uintptr_t a : localIdxAddrs) {
+            int v = 0;
+            if (a && util::Read(a, v) && v >= 1 && v <= 32) { localGuess = v; R.localIndexAddr = a; break; }
+        }
+        g_localIndex = localGuess;
+
+        // candidate entity lists (absolute)
+        uintptr_t listCandidates[] = {
+            R.hw + off::HW_ENTITY_LIST,
+            R.hw + 0x005DBF28, R.hw + 0x00601A60, R.hw + 0x005EC2C0, R.hw + 0x0060A1C0,
+            R.hw + 0x007C75C0, R.hw + 0x0083A000, 0
+        };
+        uintptr_t strides[] = { 0x4F4, 0x4F8, 0x504, 0x508, 0x520, 0x3D4, 0x324, 0 };
+        uintptr_t originOffs[] = { 0x38, 0x3C, 0x2C, 0x28, 0 };
+        uintptr_t msgOffs[]    = { 0x08, 0x04, 0x0C, 0 };
+        uintptr_t hpOffs[]     = { 0x1E0, 0x1DC, 0x1D8, 0x17C, 0x180, 0 };
+        uintptr_t teamOffs[]   = { 0x1C8, 0x1C4, 0x1CC, 0x1D0, 0x19C, 0 };
+
+        for (int li = 0; listCandidates[li]; ++li) {
+            uintptr_t list = listCandidates[li];
+            // quick sanity: readable
+            int probe = 0;
+            if (!util::Read(list + 0x4, probe)) continue;
+            for (int si = 0; strides[si]; ++si)
+            for (int oi = 0; originOffs[oi]; ++oi)
+            for (int mi = 0; msgOffs[mi]; ++mi)
+            for (int hi = 0; hpOffs[hi]; ++hi)
+            for (int ti = 0; teamOffs[ti]; ++ti) {
+                if (TryLayout(R.hw, list, strides[si], originOffs[oi], msgOffs[mi], hpOffs[hi], teamOffs[ti], localGuess)) {
+                    R.ready = true;
+                    return;
+                }
+            }
+        }
+
+        // Fallback to configured
+        R.entList = R.hw + off::HW_ENTITY_LIST;
+        R.entStride = off::ENT_STRIDE;
+        R.offOrigin = off::ENT_ORIGIN;
+        R.offMsgNum = off::ENT_MSGNUM;
+        R.offHealth = off::ENT_HEALTH;
+        R.offTeam = off::ENT_TEAM;
+        snprintf(R.note, sizeof(R.note), "fallback configured offsets");
+        R.ready = true;
+    }
+
     bool GetLocal(sdk::Vec3& origin) {
-        uintptr_t hw = util::Mod(off::MOD_HW);
-        if (!hw) return false;
+        ResolveOffsets();
+        uintptr_t hw = R.hw;
+        if (!hw || !R.entList || !R.entStride) return false;
+
         int idx = g_localIndex;
         int tmpIdx = 0;
-        if (off::HW_LOCAL_INDEX && util::Read(hw + off::HW_LOCAL_INDEX, tmpIdx) && tmpIdx > 0 && tmpIdx <= off::MAX_PLAYERS)
+        if (R.localIndexAddr && util::Read(R.localIndexAddr, tmpIdx) && tmpIdx > 0 && tmpIdx <= 32)
             idx = tmpIdx;
         g_localIndex = idx;
 
-        uintptr_t ent = hw + off::HW_ENTITY_LIST + static_cast<uintptr_t>(idx) * off::ENT_STRIDE;
+        uintptr_t ent = R.entList + static_cast<uintptr_t>(idx) * R.entStride;
         sdk::Vec3 o{};
         int team = 0;
-        if (!util::Read(ent + off::ENT_ORIGIN, o)) return false;
-        util::Read(ent + off::ENT_TEAM, team);
+        if (!util::Read(ent + R.offOrigin, o)) return false;
+        util::Read(ent + R.offTeam, team);
         origin = o;
         g_localOrigin = o;
         g_localTeam = team;
@@ -41,29 +148,30 @@ namespace {
 
     std::vector<sdk::PlayerInfo> Collect() {
         std::vector<sdk::PlayerInfo> out;
-        uintptr_t hw = util::Mod(off::MOD_HW);
-        if (!hw) return out;
+        ResolveOffsets();
+        uintptr_t hw = R.hw;
+        if (!hw || !R.entList || !R.entStride) return out;
         sdk::Vec3 local{};
         GetLocal(local);
 
         for (int i = 1; i <= off::MAX_PLAYERS; ++i) {
             if (i == g_localIndex) continue;
-            uintptr_t ent = hw + off::HW_ENTITY_LIST + static_cast<uintptr_t>(i) * off::ENT_STRIDE;
+            uintptr_t ent = R.entList + static_cast<uintptr_t>(i) * R.entStride;
             int msgnum = 0, health = 0, team = 0;
             sdk::Vec3 origin{};
-            if (!util::Read(ent + off::ENT_MSGNUM, msgnum)) continue;
+            if (!util::Read(ent + R.offMsgNum, msgnum)) continue;
             if (msgnum <= 0) continue;
-            if (!util::Read(ent + off::ENT_ORIGIN, origin)) continue;
-            if (origin.x == 0.f && origin.y == 0.f && origin.z == 0.f) continue;
-            util::Read(ent + off::ENT_HEALTH, health);
-            util::Read(ent + off::ENT_TEAM, team);
+            if (!util::Read(ent + R.offOrigin, origin)) continue;
+            if (!SaneOrigin(origin)) continue;
+            util::Read(ent + R.offHealth, health);
+            util::Read(ent + R.offTeam, team);
 
             sdk::PlayerInfo p{};
             p.index = i;
             p.alive = health > 0 && health <= 255;
             p.health = (std::max)(0, (std::min)(health, 100));
             p.team = team;
-            p.teammate = (g_localTeam != 0 && team == g_localTeam);
+            p.teammate = (g_localTeam >= 1 && g_localTeam <= 4 && team == g_localTeam);
             p.origin = origin;
             p.head = origin; p.head.z += 25.f;
             p.distance = (origin - local).Len();
@@ -387,8 +495,8 @@ void OnDraw(const sdk::Screen& s) {
         render::Text(px + 8.f, py + 84.f, {0.9f,0.9f,0.9f,1}, "Local idx=%d team=%d", g_localIndex, g_localTeam);
         render::Text(px + 8.f, py + 100.f, {0.9f,0.9f,0.9f,1}, "Players=%d  CM=%s", g_lastPlayerCount, CreateMoveActive() ? "yes" : "no");
         render::Text(px + 8.f, py + 116.f, {0.9f,0.9f,0.9f,1}, "Punch %.2f %.2f", g_punch.x, g_punch.y);
-        render::Text(px + 8.f, py + 136.f, {0.75f,0.75f,0.78f,1}, "Dump: %%TEMP%%\\cs16ox_debug.txt");
-        render::Text(px + 8.f, py + 150.f, {0.75f,0.75f,0.78f,1}, "Players 0 = offsets.h wrong");
+        render::Text(px + 8.f, py + 136.f, {0.75f,0.75f,0.78f,1}, "List 0x%08X S 0x%X", (unsigned)R.entList, (unsigned)R.entStride);
+        render::Text(px + 8.f, py + 150.f, {0.75f,0.75f,0.78f,1}, "%s", R.note[0] ? R.note : "resolving...");
 
         static DWORD lastDump = 0;
         DWORD now = GetTickCount();
@@ -409,6 +517,11 @@ void OnDraw(const sdk::Screen& s) {
                     fprintf(df, "Players: %d\n", g_lastPlayerCount);
                     fprintf(df, "Punch: %.2f %.2f\n", g_punch.x, g_punch.y);
                     fprintf(df, "CM active: %s\n", CreateMoveActive() ? "yes" : "no");
+                    fprintf(df, "EntList: 0x%08X\n", static_cast<unsigned>(R.entList));
+                    fprintf(df, "Stride: 0x%X\n", static_cast<unsigned>(R.entStride));
+                    fprintf(df, "OriginOff: 0x%X MsgOff: 0x%X HpOff: 0x%X TeamOff: 0x%X\n",
+                            (unsigned)R.offOrigin,(unsigned)R.offMsgNum,(unsigned)R.offHealth,(unsigned)R.offTeam);
+                    fprintf(df, "Note: %s\n", R.note);
                     fclose(df);
                 }
             }
