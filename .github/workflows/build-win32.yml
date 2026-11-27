@@ -1,0 +1,35 @@
+name: Build CS16Ox Win32
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure (Win32)
+        run: cmake -S CS16Ox -B CS16Ox/build -A Win32
+
+      - name: Build (Release)
+        run: cmake --build CS16Ox/build --config Release
+
+      - name: Package artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifact | Out-Null
+          Copy-Item CS16Ox/build/Release/cs16ox.dll artifact/
+          Copy-Item CS16Ox/build/Release/CS16Injector.exe artifact/
+          Copy-Item CS16Ox/src/offsets.h artifact/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CS16Ox-Win32-Release
+          path: artifact/*
+          if-no-files-found: error
