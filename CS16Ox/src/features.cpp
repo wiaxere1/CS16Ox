@@ -173,9 +173,9 @@ void OnCreateMove(sdk::UserCmd* cmd, bool& sendPacket) {
 
 void OnDraw(const sdk::Screen& s) {
     if (g_cfg.watermark) {
-        render::Filled(10.f, 10.f, 260.f, 22.f, {0.08f,0.08f,0.10f,0.75f});
-        render::Rect(10.f, 10.f, 260.f, 22.f, g_cfg.accent, 1.f);
-        render::Text(18.f, 25.f, {1,1,1,1}, "CS16OX | oxware+ | absolute olliE");
+        render::Filled(10.f, 10.f, 360.f, 28.f, {0.08f,0.08f,0.10f,0.75f});
+        render::Rect(10.f, 10.f, 360.f, 28.f, g_cfg.accent, 1.f);
+        render::Text(18.f, 30.f, {1,1,1,1}, "CS16OX | oxware+ | absolute olliE");
     }
 
     if (g_cfg.crosshair) {
