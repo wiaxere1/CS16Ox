@@ -135,6 +135,7 @@ void Begin(const sdk::Screen& s) {
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glDisable(GL_LIGHTING);
+    glDisable(GL_SCISSOR_TEST);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glEnable(GL_LINE_SMOOTH);
@@ -150,11 +151,24 @@ void Begin(const sdk::Screen& s) {
 }
 
 void End() {
+    glDisable(GL_SCISSOR_TEST);
     glMatrixMode(GL_MODELVIEW);
     glPopMatrix();
     glMatrixMode(GL_PROJECTION);
     glPopMatrix();
     glPopAttrib();
+}
+
+void SetClip(float x, float y, float w, float h) {
+    if (w <= 0.f || h <= 0.f) { glDisable(GL_SCISSOR_TEST); return; }
+    // GL scissor uses bottom-left origin
+    GLint vy = g_vp[3] - static_cast<GLint>(y + h);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(static_cast<GLint>(x), vy, static_cast<GLint>(w), static_cast<GLint>(h));
+}
+
+void ResetClip() {
+    glDisable(GL_SCISSOR_TEST);
 }
 
 void Line(float x1, float y1, float x2, float y2, const sdk::Color& c, float w) {

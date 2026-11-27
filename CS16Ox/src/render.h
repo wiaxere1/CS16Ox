@@ -7,6 +7,8 @@ namespace render {
     void Shutdown();
     void Begin(const sdk::Screen& s);
     void End();
+    void SetClip(float x, float y, float w, float h);
+    void ResetClip();
     void Line(float x1, float y1, float x2, float y2, const sdk::Color& c, float w = 1.f);
     void Rect(float x, float y, float w, float h, const sdk::Color& c, float t = 1.f);
     void Filled(float x, float y, float w, float h, const sdk::Color& c);

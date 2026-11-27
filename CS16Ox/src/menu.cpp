@@ -302,6 +302,7 @@ namespace {
         render::Filled(contentX, panelY, leftW, panelH, Panel());
         render::Rect(contentX, panelY, leftW, panelH, Stroke(), 1.f);
 
+        render::SetClip(contentX + 1.f, panelY + 1.f, leftW - 2.f, panelH - 2.f);
         BeginColumn(contentX + 14.f, panelY + 8.f, leftW - 10.f);
 
         if (g_cfg.visualsTab == 0) {
@@ -384,6 +385,7 @@ namespace {
             Checkbox("Spectator List", g_cfg.spectatorList);
         }
 
+        render::ResetClip();
         DrawPreview(rightX, panelY, rightW, panelH);
     }
 
@@ -483,17 +485,24 @@ void Draw(const sdk::Screen& s) {
     Input();
     if (!g_cfg.menuOpen) return;
 
+    // Responsive menu size to avoid overflow
+    ui.w = (std::min)(860.f, (float)s.w - 40.f);
+    ui.h = (std::min)(560.f, (float)s.h - 40.f);
+    ui.x = (std::max)(20.f, (s.w - ui.w) * 0.5f);
+    ui.y = (std::max)(20.f, (s.h - ui.h) * 0.5f);
+
     // root
     render::Filled(ui.x, ui.y, ui.w, ui.h, Bg());
     render::Rect(ui.x, ui.y, ui.w, ui.h, Stroke(), 1.f);
     DrawSidebar();
     DrawTopBar();
 
-    float contentX = ui.x + 64.f + 18.f;
+    float contentX = ui.x + 64.f + 16.f;
     float contentY = ui.y + 72.f;
-    float contentW = ui.w - 64.f - 36.f;
-    float contentH = ui.h - 90.f;
+    float contentW = ui.w - 64.f - 32.f;
+    float contentH = ui.h - 88.f;
 
+    render::SetClip(contentX, contentY, contentW, contentH);
     switch (g_cfg.menuPage) {
         case 0: DrawAimPage(contentX, contentY, contentW, contentH); break;
         case 1: DrawVisualsPage(contentX, contentY, contentW, contentH); break;
@@ -502,5 +511,6 @@ void Draw(const sdk::Screen& s) {
         case 4: DrawConfigPage(contentX, contentY, contentW, contentH); break;
         default: DrawVisualsPage(contentX, contentY, contentW, contentH); break;
     }
+    render::ResetClip();
 }
 } // namespace menu
