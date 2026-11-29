@@ -5,6 +5,5 @@ namespace hooks {
     void Remove();
     bool CreateMoveInstalled();
     bool PlayerMoveInstalled();
-    bool ProcessEntityInstalled();
     void* SwapBuffersTarget();
 }
