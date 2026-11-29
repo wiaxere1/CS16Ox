@@ -93,28 +93,29 @@ bool Init() {
     }
 
     if (!g_eng && !g_hudHooked) {
-        void* p = (void*)GetProcAddress(cl, "HUD_Init");
-        if (p) {
+        const char* hnames[] = {"HUD_Init", "HUD_VidInit", nullptr};
+        for (int i = 0; hnames[i]; ++i) {
+            void* p = (void*)GetProcAddress(cl, hnames[i]);
+            if (!p) continue;
             g_hudInitTarget = p;
             oHUDInit = (HUDInitFn)p;
             g_hudHooked = WriteJmp(p, (void*)&HK_HUD_Init, g_hudOrig);
+            if (g_hudHooked) break;
         }
     }
 
     // Late inject fallback: scan client.dll data for cl_enginefunc_t pointer table.
     if (!g_eng) {
-        auto inHwText = [&](void* fn) -> bool {
+        auto inHw = [&](void* fn) -> bool {
             if (!fn) return false;
             static uintptr_t hwBase = 0, hwEnd = 0;
             if (!hwBase) {
                 HMODULE hw = GetModuleHandleW(off::MOD_HW);
                 if (!hw) return false;
-                auto* dos = (IMAGE_DOS_HEADER*)hw;
-                auto* nt = (IMAGE_NT_HEADERS*)((uintptr_t)hw + dos->e_lfanew);
-                auto& sec = IMAGE_FIRST_SECTION(nt)[0]; // .text usually first; better scan all executable
-                hwBase = (uintptr_t)hw;
-                hwEnd = hwBase + nt->OptionalHeader.SizeOfImage;
-                (void)sec;
+                MODULEINFO hmi{}; 
+                if (!GetModuleInformation(GetCurrentProcess(), hw, &hmi, sizeof(hmi))) return false;
+                hwBase = (uintptr_t)hmi.lpBaseOfDll;
+                hwEnd = hwBase + hmi.SizeOfImage;
             }
             uintptr_t v = (uintptr_t)fn;
             return v >= hwBase && v < hwEnd;
@@ -126,20 +127,35 @@ bool Init() {
             auto* base = (uintptr_t*)mi.lpBaseOfDll;
             size_t count = mi.SizeOfImage / sizeof(uintptr_t);
             for (size_t i = 0; i + 56 < count; ++i) {
-                auto* t = (hl::cl_enginefunc_t*)(base + i);
-                void* gebi = (void*)base[i + 53];
-                void* glp  = (void*)base[i + 51];
-                void* gmc  = (void*)base[i + 36];
-                void* gva  = (void*)base[i + 34];
-                void* sva  = (void*)base[i + 35];
-                if (!inHwText(gebi) || !inHwText(glp) || !inHwText(gmc)) continue;
-                if (!inHwText(gva) || !inHwText(sva)) continue;
-                // sanity call GetMaxClients through pointer
+                void* gebi = (void*)base[i + 53]; // GetEntityByIndex
+                void* glp  = (void*)base[i + 51]; // GetLocalPlayer
+                void* gmc  = (void*)base[i + 36]; // GetMaxClients
+                void* gva  = (void*)base[i + 34]; // GetViewAngles
+                void* sva  = (void*)base[i + 35]; // SetViewAngles
+                if (!inHw(gebi) || !inHw(glp) || !inHw(gmc) || !inHw(gva) || !inHw(sva)) continue;
+
                 int m = 0;
                 __try { m = ((int(__cdecl*)(void))gmc)(); } __except (EXCEPTION_EXECUTE_HANDLER) { m = 0; }
-                if (m < 1 || m > 64) continue;
-                g_eng = t;
-                snprintf(g_note, sizeof(g_note), "engine: scan 0x%08X mc=%d", (unsigned)(uintptr_t)t, m);
+                if (m < 1 || m > 32) continue;
+
+                hl::cl_entity_t* le = nullptr;
+                __try { le = ((hl::cl_entity_t*(__cdecl*)(void))glp)(); } __except (EXCEPTION_EXECUTE_HANDLER) { le = nullptr; }
+                if (!le) continue;
+
+                int li = -999;
+                __try { li = le->index; } __except (EXCEPTION_EXECUTE_HANDLER) { li = -999; }
+                if (li < 0 || li > m) continue;
+
+                int probe = (li > 0) ? li : 1;
+                hl::cl_entity_t* eprobe = nullptr;
+                __try { eprobe = ((hl::cl_entity_t*(__cdecl*)(int))gebi)(probe); } __except (EXCEPTION_EXECUTE_HANDLER) { eprobe = nullptr; }
+                if (!eprobe) continue;
+                int ei = -999;
+                __try { ei = eprobe->index; } __except (EXCEPTION_EXECUTE_HANDLER) { ei = -999; }
+                if (ei != probe) continue;
+
+                g_eng = (hl::cl_enginefunc_t*)(base + i);
+                snprintf(g_note, sizeof(g_note), "engine: scan 0x%08X mc=%d li=%d", (unsigned)(uintptr_t)g_eng, m, li);
                 break;
             }
         }
