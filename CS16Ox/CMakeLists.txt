@@ -20,6 +20,8 @@ add_library(CS16Ox SHARED
   src/menu.h
   src/features.cpp
   src/features.h
+  src/engine.cpp
+  src/engine.h
   src/config.cpp
   src/config.h
   src/sdk.h
@@ -28,7 +30,7 @@ add_library(CS16Ox SHARED
 )
 
 target_include_directories(CS16Ox PRIVATE src)
-target_link_libraries(CS16Ox PRIVATE user32 gdi32 opengl32 kernel32)
+target_link_libraries(CS16Ox PRIVATE user32 gdi32 opengl32 kernel32 psapi)
 set_target_properties(CS16Ox PROPERTIES OUTPUT_NAME "cs16ox" PREFIX "" SUFFIX ".dll")
 
 add_executable(CS16Injector

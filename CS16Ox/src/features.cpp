@@ -4,6 +4,7 @@
 #include "offsets.h"
 #include "util.h"
 #include "hooks.h"
+#include "engine.h"
 #include <windows.h>
 #include <vector>
 #include <cstdio>
@@ -158,35 +159,83 @@ namespace {
     }
 
     bool GetLocal(sdk::Vec3& origin) {
+        engine::Init();
+        auto eng = engine::Eng();
+        if (eng) {
+            hl::cl_entity_t* le = engine::GetLocal();
+            if (le && le->index > 0 && le->index <= 32) {
+                g_localIndex = le->index;
+                sdk::Vec3 o = le->curstate.origin;
+                if (!SaneOrigin(o)) o = le->origin;
+                if (SaneOrigin(o)) {
+                    g_localOrigin = o;
+                    origin = o;
+                    int team = le->curstate.team;
+                    if (team >= 0 && team <= 10) g_localTeam = team;
+                    return true;
+                }
+            }
+        }
+
+        // fallback to old resolver if engine not ready
         ResolveOffsets();
         uintptr_t hw = R.hw;
         if (!hw || !R.entList || !R.entStride) return false;
-
         int idx = g_localIndex;
         int tmpIdx = 0;
         if (R.localIndexAddr && util::Read(R.localIndexAddr, tmpIdx) && tmpIdx > 0 && tmpIdx <= 32)
             idx = tmpIdx;
         g_localIndex = idx;
-
         uintptr_t ent = R.entList + static_cast<uintptr_t>(idx) * R.entStride;
-        sdk::Vec3 o{};
-        int team = 0;
+        sdk::Vec3 o{}; int team = 0;
         if (!util::Read(ent + R.offOrigin, o)) return false;
         util::Read(ent + R.offTeam, team);
-        origin = o;
-        g_localOrigin = o;
-        g_localTeam = team;
+        origin = o; g_localOrigin = o; g_localTeam = team;
         return true;
     }
 
     std::vector<sdk::PlayerInfo> Collect() {
         std::vector<sdk::PlayerInfo> out;
+        sdk::Vec3 local{};
+        bool hasLocal = GetLocal(local);
+
+        auto eng = engine::Eng();
+        if (eng) {
+            int maxc = engine::MaxClients();
+            for (int i = 1; i <= maxc; ++i) {
+                hl::cl_entity_t* ent = engine::GetEntity(i);
+                if (!ent) continue;
+                if (i == g_localIndex) continue;
+                const auto& cs = ent->curstate;
+                if (cs.messagenum <= 0) continue;
+                sdk::Vec3 origin = cs.origin;
+                if (!SaneOrigin(origin)) origin = ent->origin;
+                if (!SaneOrigin(origin)) continue;
+                int health = cs.health;
+                int team = cs.team;
+                bool alive = health > 0 && health <= 255;
+                if (!alive) continue;
+
+                sdk::PlayerInfo p{};
+                p.index = i;
+                p.alive = true;
+                p.health = (std::max)(0, (std::min)(health, 100));
+                p.team = team;
+                p.teammate = (g_localTeam >= 1 && g_localTeam <= 4 && team == g_localTeam);
+                p.origin = origin;
+                p.head = origin; p.head.z += 25.f;
+                p.distance = hasLocal ? (origin - local).Len() : 0.f;
+                snprintf(p.name, sizeof(p.name), "ID %d", i);
+                out.push_back(p);
+            }
+            g_lastPlayerCount = static_cast<int>(out.size());
+            return out;
+        }
+
+        // fallback to old resolver
         ResolveOffsets();
         uintptr_t hw = R.hw;
         if (!hw || !R.entList || !R.entStride) return out;
-        sdk::Vec3 local{};
-        GetLocal(local);
-
         for (int i = 1; i <= off::MAX_PLAYERS; ++i) {
             if (i == g_localIndex) continue;
             uintptr_t ent = R.entList + static_cast<uintptr_t>(i) * R.entStride;
@@ -198,7 +247,6 @@ namespace {
             if (!SaneOrigin(origin)) continue;
             util::Read(ent + R.offHealth, health);
             util::Read(ent + R.offTeam, team);
-
             sdk::PlayerInfo p{};
             p.index = i;
             p.alive = health > 0 && health <= 255;
@@ -207,7 +255,7 @@ namespace {
             p.teammate = (g_localTeam >= 1 && g_localTeam <= 4 && team == g_localTeam);
             p.origin = origin;
             p.head = origin; p.head.z += 25.f;
-            p.distance = (origin - local).Len();
+            p.distance = hasLocal ? (origin - local).Len() : 0.f;
             snprintf(p.name, sizeof(p.name), "ID %d", i);
             if (p.alive) out.push_back(p);
         }
@@ -532,15 +580,15 @@ void OnDraw(const sdk::Screen& s) {
         uintptr_t cl = util::Mod(off::MOD_CLIENT);
         bool cm = hooks::CreateMoveInstalled();
         bool pm = hooks::PlayerMoveInstalled();
+        bool engReady = engine::Eng() != nullptr;
         render::Text(px + 8.f, py + 36.f, (cm||pm) ? sdk::Color{0.3f,1.f,0.4f,1} : sdk::Color{1.f,0.35f,0.35f,1},
-                     "CM:%s PM:%s", cm ? "ON" : "NO", pm ? "ON" : "NO");
-        render::Text(px + 8.f, py + 52.f, {0.9f,0.9f,0.9f,1}, "hw: 0x%08X", static_cast<unsigned>(hw));
-        render::Text(px + 8.f, py + 68.f, {0.9f,0.9f,0.9f,1}, "cl: 0x%08X", static_cast<unsigned>(cl));
-        render::Text(px + 8.f, py + 84.f, {0.9f,0.9f,0.9f,1}, "Local idx=%d team=%d", g_localIndex, g_localTeam);
-        render::Text(px + 8.f, py + 100.f, {0.9f,0.9f,0.9f,1}, "Players=%d  CM=%s", g_lastPlayerCount, CreateMoveActive() ? "yes" : "no");
-        render::Text(px + 8.f, py + 116.f, {0.9f,0.9f,0.9f,1}, "Punch %.2f %.2f", g_punch.x, g_punch.y);
-        render::Text(px + 8.f, py + 136.f, {0.75f,0.75f,0.78f,1}, "List 0x%08X S0x%X", (unsigned)R.entList, (unsigned)R.entStride);
-        render::Text(px + 8.f, py + 150.f, {0.75f,0.75f,0.78f,1}, "%s", R.note[0] ? R.note : "resolving...");
+                     "CM:%s PM:%s ENG:%s", cm ? "ON" : "NO", pm ? "ON" : "NO", engReady ? "ON" : "NO");
+        render::Text(px + 8.f, py + 52.f, {0.9f,0.9f,0.9f,1}, "hw: 0x%08X cl: 0x%08X", static_cast<unsigned>(hw), static_cast<unsigned>(cl));
+        render::Text(px + 8.f, py + 68.f, {0.9f,0.9f,0.9f,1}, "Local idx=%d team=%d max=%d", g_localIndex, g_localTeam, engine::MaxClients());
+        render::Text(px + 8.f, py + 84.f, {0.9f,0.9f,0.9f,1}, "Players=%d  CM=%s  Origin %.0f %.0f %.0f", g_lastPlayerCount, CreateMoveActive() ? "yes" : "no", g_localOrigin.x, g_localOrigin.y, g_localOrigin.z);
+        render::Text(px + 8.f, py + 100.f, {0.9f,0.9f,0.9f,1}, "Punch %.2f %.2f", g_punch.x, g_punch.y);
+        render::Text(px + 8.f, py + 116.f, {0.75f,0.75f,0.78f,1}, "%s", engine::StatusNote());
+        render::Text(px + 8.f, py + 132.f, {0.75f,0.75f,0.78f,1}, "List 0x%08X S0x%X %s", (unsigned)R.entList, (unsigned)R.entStride, R.note[0]?R.note:"");
 
         static DWORD lastDump = 0;
         DWORD now = GetTickCount();
@@ -553,43 +601,46 @@ void OnDraw(const sdk::Screen& s) {
                 FILE* df = nullptr;
                 fopen_s(&df, path, "wt");
                 if (df) {
+                    auto eng = engine::Eng();
                     fprintf(df, "CreateMove: %s\n", cm ? "HOOKED" : "NOT FOUND");
+                    fprintf(df, "PM hooked: %s\n", pm ? "yes" : "no");
+                    fprintf(df, "CM active: %s\n", CreateMoveActive() ? "yes" : "no");
                     fprintf(df, "SwapBuffers: 0x%p\n", hooks::SwapBuffersTarget());
                     fprintf(df, "hw.dll: 0x%08X\n", static_cast<unsigned>(hw));
                     fprintf(df, "client.dll: 0x%08X\n", static_cast<unsigned>(cl));
-                    fprintf(df, "Local: idx=%d team=%d\n", g_localIndex, g_localTeam);
+                    fprintf(df, "Engine: 0x%08X\n", static_cast<unsigned>((uintptr_t)eng));
+                    fprintf(df, "EngineNote: %s\n", engine::StatusNote());
+                    fprintf(df, "MaxClients: %d\n", engine::MaxClients());
+                    fprintf(df, "Local: idx=%d team=%d origin=(%.1f %.1f %.1f)\n", g_localIndex, g_localTeam, g_localOrigin.x, g_localOrigin.y, g_localOrigin.z);
                     fprintf(df, "Players: %d\n", g_lastPlayerCount);
                     fprintf(df, "Punch: %.2f %.2f\n", g_punch.x, g_punch.y);
-                    fprintf(df, "CM active: %s\n", CreateMoveActive() ? "yes" : "no");
-                    fprintf(df, "PM hooked: %s\n", hooks::PlayerMoveInstalled() ? "yes" : "no");
-                    fprintf(df, "EntList: 0x%08X\n", static_cast<unsigned>(R.entList));
-                    fprintf(df, "Stride: 0x%X\n", static_cast<unsigned>(R.entStride));
-                    fprintf(df, "OriginOff: 0x%X MsgOff: 0x%X HpOff: 0x%X TeamOff: 0x%X\n",
-                            (unsigned)R.offOrigin,(unsigned)R.offMsgNum,(unsigned)R.offHealth,(unsigned)R.offTeam);
-                    fprintf(df, "Note: %s\n", R.note);
 
-                    // raw entity dump for offset discovery
-                    if (R.entList && R.entStride) {
-                        fprintf(df, "EntList rel hw+0x%X\n", (unsigned)(R.entList - R.hw));
-                        fprintf(df, "LocalIdxAddr: 0x%08X\n", (unsigned)R.localIndexAddr);
-                        fprintf(df, "--- raw slots 1..32 (nonzero or local marked *) ---\n");
+                    if (eng) {
+                        hl::cl_entity_t* le = engine::GetLocal();
+                        if (le) {
+                            fprintf(df, "LocalEnt: idx=%d cur.origin=(%.1f %.1f %.1f) msg=%d hp=%d team=%d\n",
+                                    le->index, le->curstate.origin.x, le->curstate.origin.y, le->curstate.origin.z,
+                                    le->curstate.messagenum, le->curstate.health, le->curstate.team);
+                        }
+                        fprintf(df, "--- engine slots 1..32 ---\n");
+                        int maxc = engine::MaxClients();
                         for (int i = 1; i <= 32; ++i) {
-                            uintptr_t ent = R.entList + static_cast<uintptr_t>(i) * R.entStride;
-                            int msg=0,hp=0,team=0; sdk::Vec3 o{};
-                            util::Read(ent + R.offMsgNum, msg);
-                            util::Read(ent + R.offHealth, hp);
-                            util::Read(ent + R.offTeam, team);
-                            util::Read(ent + R.offOrigin, o);
-                            sdk::Vec3 o28{}, o2c{}, o34{}, o38{}, o3c{}, o5c{}; int m04=0,m08=0,m0c=0;
-                            util::Read(ent + 0x28, o28); util::Read(ent + 0x2C, o2c); util::Read(ent + 0x34, o34);
-                            util::Read(ent + 0x38, o38); util::Read(ent + 0x3C, o3c); util::Read(ent + 0x5C, o5c);
-                            util::Read(ent + 0x04, m04); util::Read(ent + 0x08, m08); util::Read(ent + 0x0C, m0c);
-                            bool any = msg!=0 || hp!=0 || team!=0 || SaneOrigin(o) || SaneOrigin(o28) || SaneOrigin(o2c) || SaneOrigin(o3c);
+                            hl::cl_entity_t* ent = (i <= maxc) ? engine::GetEntity(i) : nullptr;
+                            if (!ent) { if (i <= maxc) fprintf(df, "[%02d] null\n", i); continue; }
+                            const auto& cs = ent->curstate;
+                            bool any = cs.messagenum != 0 || cs.health != 0 || SaneOrigin(cs.origin) || SaneOrigin(ent->origin);
                             if (any || i == g_localIndex) {
-                                fprintf(df, "[%02d]%s msg=%d hp=%d tm=%d o=(%.0f,%.0f,%.0f) o28=(%.0f,%.0f,%.0f) o2c=(%.0f,%.0f,%.0f) o3c=(%.0f,%.0f,%.0f) m04=%d m08=%d m0c=%d\n",
-                                        i, (i==g_localIndex)?"*":" ", msg, hp, team, o.x,o.y,o.z, o28.x,o28.y,o28.z, o2c.x,o2c.y,o2c.z, o3c.x,o3c.y,o3c.z, m04,m08,m0c);
+                                fprintf(df, "[%02d]%s msg=%d hp=%d tm=%d org=(%.0f,%.0f,%.0f) entorg=(%.0f,%.0f,%.0f) ply=%d\n",
+                                        i, (i==g_localIndex)?"*":" ", cs.messagenum, cs.health, cs.team,
+                                        cs.origin.x, cs.origin.y, cs.origin.z,
+                                        ent->origin.x, ent->origin.y, ent->origin.z, ent->player);
                             }
                         }
+                    } else {
+                        fprintf(df, "EntList: 0x%08X Stride: 0x%X\n", static_cast<unsigned>(R.entList), static_cast<unsigned>(R.entStride));
+                        fprintf(df, "OriginOff: 0x%X MsgOff: 0x%X HpOff: 0x%X TeamOff: 0x%X\n",
+                                (unsigned)R.offOrigin,(unsigned)R.offMsgNum,(unsigned)R.offHealth,(unsigned)R.offTeam);
+                        fprintf(df, "Note: %s\n", R.note);
                     }
                     fclose(df);
                 }
